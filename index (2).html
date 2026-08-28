@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Brachytherapy BED Application</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <style>
+        body { background-color: #f4f6f9; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        .app-container { max-width: 850px; margin: 50px auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
+        .step-section { display: none; }
+        .step-active { display: block; animation: fadeIn 0.4s ease-in-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .table th { background-color: #e9ecef; }
+        .header-title { font-weight: 700; color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 10px; margin-bottom: 30px; }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+    <h2 class="header-title">Brachytherapy BED Calculator & Documenter</h2>
+    
+    <!-- Step 1: File Uploads -->
+    <div id="step1" class="step-section step-active">
+        <h5 class="mb-3 text-secondary">Step 1: Upload Files</h5>
+        
+        <div class="card mb-3 border-0 shadow-sm">
+            <div class="card-body bg-light rounded">
+                <label class="form-label fw-bold text-dark">1. Upload EQD2 Sheet (Source Data):</label>
+                <input type="file" id="eqd2File" class="form-control" accept=".xlsx, .xls">
+                <small class="text-muted">Extracts physical doses for targets and OARs.</small>
+            </div>
+        </div>
+
+        <div class="card mb-4 border-0 shadow-sm">
+            <div class="card-body bg-light rounded">
+                <label class="form-label fw-bold text-dark">2. Upload Master BED Spreadsheet:</label>
+                <input type="file" id="masterFile" class="form-control" accept=".xlsx">
+                <small class="text-muted">Upload your main Excel database. The new patient will be appended at the bottom.</small>
+            </div>
+        </div>
+
+        <div class="mb-4">
+            <label class="form-label fw-bold text-dark">Patient ID (Optional):</label>
+            <input type="text" id="patientId" class="form-control" placeholder="E.g., PAT-10023">
+            <small class="text-muted">If left blank, it will attempt to extract from the EQD2 sheet.</small>
+        </div>
+
+        <button class="btn btn-primary w-100 py-2 fw-bold" onclick="processFiles()">Process Files & Extract Fractions</button>
+    </div>
+    
+    <!-- Step 2: Treatment Data Entry -->
+    <div id="step2" class="step-section">
+        <h5 class="mb-3 text-secondary">Step 2: Enter Delivery Parameters</h5>
+        <div class="alert alert-info py-2">
+            <strong>Patient ID:</strong> <span id="displayPatientId"></span>
+        </div>
+        
+        <form id="fractionsForm">
+            <div class="table-responsive">
+                <table class="table table-bordered table-hover align-middle">
+                    <thead>
+                        <tr>
+                            <th>Fraction</th>
+                            <th>Point A Dose (Gy)</th>
+                            <th>HRCTV D90 (Gy)</th>
+                            <th>Source Activity (Ci)</th>
+                            <th>Treatment Time (sec)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="fractionsBody">
+                        <!-- Populated dynamically via JS -->
+                    </tbody>
+                </table>
+            </div>
+            
+            <div class="d-flex justify-content-between mt-4">
+                <button type="button" class="btn btn-outline-secondary px-4" onclick="location.reload()">Start Over</button>
+                <button type="button" class="btn btn-success px-4 fw-bold" onclick="calculateAndExport()">Calculate & Export Excel</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+    // System logic for reading files and applying Lea-Catcheside mathematical formulas to Excel JS.
+    let extractedFractions = [];
+    let masterWorkbook = null;
+
+    // Define 1-based Row indexes from the EQD2 sheet structure 
+    const ROW_MAP = { pointA: 35, hrctv: 45, bladder: 61, rectum: 69, sigmoid: 75, bowel: 81 };
+    
+    async function processFiles() {
+        const eqd2File = document.getElementById('eqd2File').files[0];
+        const masterFile = document.getElementById('masterFile').files[0];
+        
+        if (!eqd2File || !masterFile) {
+            return Swal.fire('Missing Files', 'Please upload both the EQD2 Sheet and the Master BED Excel file.', 'warning');
+        }
+        
+        // Load Master File into memory
+        const masterReader = new FileReader();
+        masterReader.onload = async (e) => {
+            masterWorkbook = new ExcelJS.Workbook();
+            await masterWorkbook.xlsx.load(e.target.result);
+        };
+        masterReader.readAsArrayBuffer(masterFile);
+        
+        // Load EQD2 and extract data
+        const eqd2Reader = new FileReader();
+        eqd2Reader.onload = async (e) => {
+            try {
+                const wb = new ExcelJS.Workbook();
+                await wb.xlsx.load(e.target.result);
+                const sheet = wb.getWorksheet('gyn HDR BT docu') || wb.worksheets[0];
+                
+                extractedFractions = [];
+                // Fractions are usually in columns C (3) through H (8)
+                for(let col = 3; col <= 8; col++) {
+                    let pointA = sheet.getRow(ROW_MAP.pointA).getCell(col).value;
+                    if (pointA && typeof pointA === 'number' && pointA > 0) {
+                        extractedFractions.push({
+                            fraction: col - 2,
+                            pointA: pointA,
+                            hrctv: sheet.getRow(ROW_MAP.hrctv).getCell(col).value || 0,
+                            bladder: sheet.getRow(ROW_MAP.bladder).getCell(col).value || 0,
+                            rectum: sheet.getRow(ROW_MAP.rectum).getCell(col).value || 0,
+                            sigmoid: sheet.getRow(ROW_MAP.sigmoid).getCell(col).value || 0,
+                            bowel: sheet.getRow(ROW_MAP.bowel).getCell(col).value || 0,
+                        });
+                    }
+                }
+                
+                if(extractedFractions.length === 0) {
+                    return Swal.fire('No Data', 'Could not find any physical fraction doses in the EQD2 sheet.', 'error');
+                }
+                
+                let patId = document.getElementById('patientId').value || sheet.getRow(3).getCell(1).value || 'Patient_X';
+                document.getElementById('displayPatientId').innerText = patId;
+                
+                // Build the UI table
+                const tbody = document.getElementById('fractionsBody');
+                tbody.innerHTML = '';
+                extractedFractions.forEach((f, index) => {
+                    tbody.innerHTML += `
+                        <tr>
+                            <td class="fw-bold">Fx ${f.fraction}</td>
+                            <td>${f.pointA.toFixed(2)}</td>
+                            <td>${f.hrctv.toFixed(2)}</td>
+                            <td><input type="number" step="0.01" class="form-control act-input" data-index="${index}" placeholder="e.g. 2.15" required></td>
+                            <td><input type="number" step="1" class="form-control time-input" data-index="${index}" placeholder="e.g. 1357" required></td>
+                        </tr>
+                    `;
+                });
+                
+                // Switch View
+                document.getElementById('step1').classList.remove('step-active');
+                document.getElementById('step2').classList.add('step-active');
+
+            } catch (err) {
+                Swal.fire('Error', 'Failed to read the EQD2 file. Is it corrupted?', 'error');
+                console.error(err);
+            }
+        };
+        eqd2Reader.readAsArrayBuffer(eqd2File);
+    }
+    
+    async function calculateAndExport() {
+        const acts = document.querySelectorAll('.act-input');
+        const times = document.querySelectorAll('.time-input');
+        
+        let valid = true;
+        acts.forEach(inp => { if(!inp.value) valid = false; });
+        times.forEach(inp => { if(!inp.value) valid = false; });
+        if(!valid) return Swal.fire('Incomplete', 'Please fill in all Activity and Time fields for the extracted fractions.', 'warning');
+        
+        // Save user inputs
+        acts.forEach(inp => { extractedFractions[inp.dataset.index].activity = parseFloat(inp.value); });
+        times.forEach(inp => { extractedFractions[inp.dataset.index].time = parseFloat(inp.value); });
+        
+        let sheet = masterWorkbook.getWorksheet('BED Calculation');
+        if(!sheet) return Swal.fire('Template Error', 'The uploaded Master Excel is missing the "BED Calculation" sheet.', 'error');
+        
+        // Determine the next empty row for append (leaving a visual gap)
+        let maxRow = 16;
+        sheet.eachRow((r, i) => { if(i > maxRow) maxRow = i; });
+        let startRow = maxRow + 2; 
+        
+        const patId = document.getElementById('displayPatientId').innerText;
+        
+        // Build the standard 6 fraction block layout
+        for(let i = 0; i < 6; i++) {
+            let rStr = (startRow + i).toString();
+            let row = sheet.getRow(startRow + i);
+            
+            if (i === 0) row.getCell('B').value = patId;
+            row.getCell('F').value = i + 1; // Fraction No
+            
+            // If we have data for this fraction, populate physicals
+            if (i < extractedFractions.length) {
+                let f = extractedFractions[i];
+                row.getCell('G').value = f.pointA;
+                row.getCell('H').value = f.hrctv;
+                row.getCell('I').value = f.bladder;
+                row.getCell('J').value = f.rectum;
+                row.getCell('K').value = f.bowel;
+                row.getCell('L').value = f.sigmoid;
+                row.getCell('M').value = f.activity;
+                row.getCell('N').value = f.time;
+            }
+            
+            // Re-apply the Lea-Catcheside and BED Formulas mathematically identical to Python output
+            // Scaled Time
+            row.getCell('O').value = { formula: `IF($N${rStr}="","",$N${rStr}*$M${rStr}/10)` };
+            
+            // G Factors
+            row.getCell('P').value = { formula: `IF($N${rStr}="","", (2/($Q$9*$N${rStr})^2)*($Q$9*$N${rStr}-1+EXP(-$Q$9*$N${rStr})))` };
+            row.getCell('Q').value = { formula: `IF($N${rStr}="","", (2/($Q$8*$N${rStr})^2)*($Q$8*$N${rStr}-1+EXP(-$Q$8*$N${rStr})))` };
+            row.getCell('X').value = { formula: `IF($O${rStr}="","", (2/($Q$9*$O${rStr})^2)*($Q$9*$O${rStr}-1+EXP(-$Q$9*$O${rStr})))` };
+            row.getCell('Y').value = { formula: `IF($O${rStr}="","", (2/($Q$8*$O${rStr})^2)*($Q$8*$O${rStr}-1+EXP(-$Q$8*$O${rStr})))` };
+            
+            // Treated BED values (R through W)
+            ['R','S','T','U','V','W'].forEach((c, idx) => {
+                let abCol = (idx < 2) ? '$M$5' : '$M$4'; // Target vs Normal
+                let refCol = String.fromCharCode(71 + idx); // G, H, I, J, K, L
+                let pCol = (idx < 2) ? 'P' : 'Q';
+                row.getCell(c).value = { formula: `IF(OR($N${rStr}="", $${refCol}${rStr}=""), "", $${refCol}${rStr}*(1+$${pCol}${rStr}*$${refCol}${rStr}/${abCol}))` };
+            });
+            
+            // 10Ci BED values (Z through AE)
+            ['Z','AA','AB','AC','AD','AE'].forEach((c, idx) => {
+                let abCol = (idx < 2) ? '$M$5' : '$M$4'; 
+                let refCol = String.fromCharCode(71 + idx);
+                let pCol = (idx < 2) ? 'X' : 'Y';
+                row.getCell(c).value = { formula: `IF(OR($N${rStr}="", $${refCol}${rStr}=""), "", $${refCol}${rStr}*(1+$${pCol}${rStr}*$${refCol}${rStr}/${abCol}))` };
+            });
+            
+            row.commit();
+        }
+        
+        // Total Row Calculation
+        let totRowIdx = startRow + 6;
+        let totRow = sheet.getRow(totRowIdx);
+        totRow.getCell('F').value = "Total";
+        totRow.getCell('F').font = { bold: true };
+        
+        ['R','S','T','U','V','W', 'Z','AA','AB','AC','AD','AE'].forEach(c => {
+            totRow.getCell(c).value = { formula: `SUM(${c}${startRow}:${c}${startRow+5})` };
+            totRow.getCell(c).font = { bold: true };
+        });
+        
+        // Final Delta Calculations
+        totRow.getCell('AG').value = { formula: `IF(R${totRowIdx}=0,"",100*(Z${totRowIdx}-R${totRowIdx})/R${totRowIdx})` };
+        totRow.getCell('AH').value = { formula: `IF(S${totRowIdx}=0,"",100*(AA${totRowIdx}-S${totRowIdx})/S${totRowIdx})` };
+        totRow.getCell('AI').value = { formula: `IF(T${totRowIdx}=0,"",100*(AB${totRowIdx}-T${totRowIdx})/T${totRowIdx})` };
+        totRow.getCell('AJ').value = { formula: `IF(U${totRowIdx}=0,"",100*(AC${totRowIdx}-U${totRowIdx})/U${totRowIdx})` };
+        totRow.getCell('AK').value = { formula: `IF(V${totRowIdx}=0,"",100*(AD${totRowIdx}-V${totRowIdx})/V${totRowIdx})` };
+        totRow.getCell('AL').value = { formula: `IF(W${totRowIdx}=0,"",100*(AE${totRowIdx}-W${totRowIdx})/W${totRowIdx})` };
+        
+        for (let col = 33; col <= 38; col++) { // AG to AL
+            totRow.getCell(col).font = { bold: true };
+        }
+        totRow.commit();
+        
+        // ==========================================
+        //  CREATE / UPDATE SUMMARY WORKBOOK SHEET
+        // ==========================================
+        let sumSheet = masterWorkbook.getWorksheet('Patient Summary Data');
+        if(!sumSheet) {
+            sumSheet = masterWorkbook.addWorksheet('Patient Summary Data');
+            let hRow = sumSheet.getRow(1);
+            hRow.values = [
+                'Patient ID', 
+                'Point A BED (Treated)', 'Point A BED (10Ci)', 'Point A ΔBED (%)',
+                'HRCTV D90 BED (Treated)', 'HRCTV D90 BED (10Ci)', 'HRCTV ΔBED (%)'
+            ];
+            hRow.font = { bold: true };
+            // Set widths for aesthetics
+            ['A','B','C','E','F'].forEach(c => sumSheet.getColumn(c).width = 25);
+            ['D','G'].forEach(c => sumSheet.getColumn(c).width = 18);
+        }
+        
+        let sumRowIdx = sumSheet.rowCount + 1;
+        let sumRow = sumSheet.getRow(sumRowIdx);
+        sumRow.getCell('A').value = patId;
+        sumRow.getCell('B').value = { formula: `='BED Calculation'!R${totRowIdx}` };
+        sumRow.getCell('C').value = { formula: `='BED Calculation'!Z${totRowIdx}` };
+        sumRow.getCell('D').value = { formula: `='BED Calculation'!AG${totRowIdx}` };
+        sumRow.getCell('E').value = { formula: `='BED Calculation'!S${totRowIdx}` };
+        sumRow.getCell('F').value = { formula: `='BED Calculation'!AA${totRowIdx}` };
+        sumRow.getCell('G').value = { formula: `='BED Calculation'!AH${totRowIdx}` };
+        sumRow.commit();
+        
+        // Export file back to User
+        const buffer = await masterWorkbook.xlsx.writeBuffer();
+        const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = `Updated_BED_Tracker_${patId}.xlsx`;
+        link.click();
+        
+        Swal.fire({
+            title: 'Success!',
+            text: `Data for ${patId} has been calculated and appended to the master file. Download starting...`,
+            icon: 'success',
+            confirmButtonText: 'Great!'
+        }).then(() => {
+            location.reload();
+        });
+    }
+</script>
+</body>
+</html>
