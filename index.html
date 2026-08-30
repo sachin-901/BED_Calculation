@@ -23,6 +23,7 @@
 <div class="app-container">
     <h2 class="header-title">Batch Brachytherapy BED Calculator</h2>
     
+    <!-- Master File Section -->
     <div class="card mb-4 border-0 shadow-sm">
         <div class="card-body bg-light rounded border border-primary border-opacity-25">
             <label class="form-label fw-bold text-primary mb-1">1. Upload Master BED Spreadsheet (.xlsx)</label>
@@ -33,14 +34,17 @@
 
     <hr class="my-4">
     
+    <!-- Patients Container -->
     <div class="d-flex justify-content-between align-items-center mb-3">
         <h4 class="text-secondary mb-0">2. Patient EQD2 Data</h4>
         <button class="btn btn-outline-primary btn-sm fw-bold" onclick="addPatientCard()">+ Add Patient Row</button>
     </div>
     
     <div id="patientsContainer">
-        </div>
+        <!-- Patient cards will be injected here -->
+    </div>
 
+    <!-- Export Section -->
     <div class="mt-4 pt-3 border-top d-flex justify-content-between align-items-center">
         <span class="text-muted small" id="statusText">Ready to process.</span>
         <button class="btn btn-success px-5 py-2 fw-bold" onclick="processAndExportAll()">Calculate & Export All</button>
@@ -49,13 +53,11 @@
 
 <script>
     let patientCounter = 0;
-    const patientsData = {}; // Stores extraction data for each card
+    const patientsData = {}; 
 
-    // Map rows for structures
-    const POINT_A_ROWS = [31, 33, 35]; // A left, A right, A mean
+    const POINT_A_ROWS = [31, 33, 35]; 
     const ROW_MAP = { hrctv: 45, bladder: 61, rectum: 69, sigmoid: 75, bowel: 81 };
     
-    // Robust Helper function to handle values or formula results in ExcelJS
     function getCellValue(cell) {
         if (!cell || cell.value === null || cell.value === undefined) return 0;
         let val = cell.value;
@@ -69,7 +71,6 @@
         return isNaN(num) ? 0 : num;
     }
 
-    // Initialize with one empty patient row
     document.addEventListener('DOMContentLoaded', () => {
         addPatientCard();
     });
@@ -165,7 +166,6 @@
                     return Swal.fire('No Data', 'Could not find physical fraction doses in this EQD2 sheet.', 'warning');
                 }
 
-                // Extract Patient ID if input is empty
                 const patIdInput = document.getElementById(`patIdInput-${cardId}`);
                 if (!patIdInput.value) {
                     let extractedId = getCellValue(sheet.getRow(3).getCell(1));
@@ -219,7 +219,6 @@
             return Swal.fire('No Data', 'Please upload EQD2 files and generate at least one patient record.', 'warning');
         }
 
-        // Validate all generated inputs
         let isValid = true;
         validCardIds.forEach(id => {
             patientsData[id].extractedFractions.forEach(f => {
@@ -233,7 +232,6 @@
 
         document.getElementById('statusText').innerText = "Processing Excel...";
 
-        // 1. Load Master Excel freshly
         const reader = new FileReader();
         reader.onload = async (e) => {
             const wb = new ExcelJS.Workbook();
@@ -242,27 +240,34 @@
             const sheet = wb.getWorksheet('BED Calculation');
             if(!sheet) return Swal.fire('Template Error', 'Master Excel is missing the "BED Calculation" sheet.', 'error');
 
-            let sumSheet = wb.getWorksheet('Patient Summary Data');
-            if(!sumSheet) {
-                sumSheet = wb.addWorksheet('Patient Summary Data');
-                let hRow = sumSheet.getRow(1);
-                hRow.values = ['Patient ID', 'Point A BED (Treated)', 'Point A BED (10Ci)', 'Point A ΔBED (%)', 'HRCTV D90 BED (Treated)', 'HRCTV D90 BED (10Ci)', 'HRCTV ΔBED (%)'];
+            // 1. Setup Patient Summary Sheet (Overall Treatment delta BEDs)
+            let patSumSheet = wb.getWorksheet('Patient Summary Data');
+            if(!patSumSheet) {
+                patSumSheet = wb.addWorksheet('Patient Summary Data');
+                let hRow = patSumSheet.getRow(1);
+                hRow.values = ['Patient ID', 'Point A ΔBED (%)', 'HRCTV D90 ΔBED (%)', 'Bladder ΔBED (%)', 'Rectum ΔBED (%)', 'Bowel ΔBED (%)', 'Sigmoid ΔBED (%)'];
                 hRow.font = { bold: true };
-                ['A','B','C','E','F'].forEach(c => sumSheet.getColumn(c).width = 25);
-                ['D','G'].forEach(c => sumSheet.getColumn(c).width = 18);
+                ['A','B','C','D','E','F','G'].forEach(c => patSumSheet.getColumn(c).width = 22);
             }
 
-            // Iterate through valid patients and append
+            // 2. Setup Fraction Summary Sheet (Per Fraction delta BEDs)
+            let fracSumSheet = wb.getWorksheet('Fraction Summary Data');
+            if(!fracSumSheet) {
+                fracSumSheet = wb.addWorksheet('Fraction Summary Data');
+                let hRow = fracSumSheet.getRow(1);
+                hRow.values = ['Patient ID', 'Fraction No.', 'Point A ΔBED (%)', 'HRCTV D90 ΔBED (%)', 'Bladder ΔBED (%)', 'Rectum ΔBED (%)', 'Bowel ΔBED (%)', 'Sigmoid ΔBED (%)'];
+                hRow.font = { bold: true };
+                ['A','B','C','D','E','F','G','H'].forEach(c => fracSumSheet.getColumn(c).width = 20);
+            }
+
             for (let i = 0; i < validCardIds.length; i++) {
                 let cardId = validCardIds[i];
                 let patData = patientsData[cardId];
                 
-                // Find dynamic max row in BED calculation sheet
                 let maxRow = 16;
                 sheet.eachRow((r, idx) => { if(idx > maxRow) maxRow = idx; });
                 let startRow = maxRow + 2; 
 
-                // Process 6 fraction layout
                 for(let j = 0; j < 6; j++) {
                     let rStr = (startRow + j).toString();
                     let row = sheet.getRow(startRow + j);
@@ -280,6 +285,29 @@
                         row.getCell('L').value = f.sigmoid;
                         row.getCell('M').value = f.activity;
                         row.getCell('N').value = f.time;
+
+                        // Add to Fraction Summary Sheet
+                        let fracRowIdx = fracSumSheet.rowCount + 1;
+                        let fracRow = fracSumSheet.getRow(fracRowIdx);
+                        fracRow.getCell('A').value = patData.patientId;
+                        fracRow.getCell('B').value = f.fraction;
+                        
+                        // Map delta BED logic for individual fractions (100 * (10Ci - Treated) / Treated)
+                        const fracCols = [
+                            { tr: 'R', ten: 'Z', dest: 'C' },   // Pt A
+                            { tr: 'S', ten: 'AA', dest: 'D' },  // HRCTV
+                            { tr: 'T', ten: 'AB', dest: 'E' },  // Bladder
+                            { tr: 'U', ten: 'AC', dest: 'F' },  // Rectum
+                            { tr: 'V', ten: 'AD', dest: 'G' },  // Bowel
+                            { tr: 'W', ten: 'AE', dest: 'H' }   // Sigmoid
+                        ];
+                        
+                        fracCols.forEach(colmap => {
+                            fracRow.getCell(colmap.dest).value = { 
+                                formula: `IF(OR('BED Calculation'!${colmap.tr}${rStr}=0, 'BED Calculation'!${colmap.tr}${rStr}=""), "", 100*('BED Calculation'!${colmap.ten}${rStr}-'BED Calculation'!${colmap.tr}${rStr})/'BED Calculation'!${colmap.tr}${rStr})` 
+                            };
+                        });
+                        fracRow.commit();
                     }
                     
                     row.getCell('O').value = { formula: `IF($N${rStr}="","",$N${rStr}*$M${rStr}/10)` };
@@ -305,7 +333,6 @@
                     row.commit();
                 }
 
-                // Total Row
                 let totRowIdx = startRow + 6;
                 let totRow = sheet.getRow(totRowIdx);
                 totRow.getCell('F').value = "Total";
@@ -326,20 +353,19 @@
                 for (let col = 33; col <= 38; col++) totRow.getCell(col).font = { bold: true };
                 totRow.commit();
 
-                // Append to Summary Sheet
-                let sumRowIdx = sumSheet.rowCount + 1;
-                let sumRow = sumSheet.getRow(sumRowIdx);
+                // Add to Patient Summary Sheet
+                let sumRowIdx = patSumSheet.rowCount + 1;
+                let sumRow = patSumSheet.getRow(sumRowIdx);
                 sumRow.getCell('A').value = patData.patientId;
-                sumRow.getCell('B').value = { formula: `='BED Calculation'!R${totRowIdx}` };
-                sumRow.getCell('C').value = { formula: `='BED Calculation'!Z${totRowIdx}` };
-                sumRow.getCell('D').value = { formula: `='BED Calculation'!AG${totRowIdx}` };
-                sumRow.getCell('E').value = { formula: `='BED Calculation'!S${totRowIdx}` };
-                sumRow.getCell('F').value = { formula: `='BED Calculation'!AA${totRowIdx}` };
-                sumRow.getCell('G').value = { formula: `='BED Calculation'!AH${totRowIdx}` };
+                sumRow.getCell('B').value = { formula: `='BED Calculation'!AG${totRowIdx}` };
+                sumRow.getCell('C').value = { formula: `='BED Calculation'!AH${totRowIdx}` };
+                sumRow.getCell('D').value = { formula: `='BED Calculation'!AI${totRowIdx}` };
+                sumRow.getCell('E').value = { formula: `='BED Calculation'!AJ${totRowIdx}` };
+                sumRow.getCell('F').value = { formula: `='BED Calculation'!AK${totRowIdx}` };
+                sumRow.getCell('G').value = { formula: `='BED Calculation'!AL${totRowIdx}` };
                 sumRow.commit();
             }
 
-            // Export Final Workbook
             const buffer = await wb.xlsx.writeBuffer();
             const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
             const link = document.createElement('a');
